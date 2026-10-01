@@ -1,0 +1,313 @@
+# -*- coding: utf-8 -*-
+"""
+스마트스토어 재고 관리 프로그램 (데스크톱 GUI)
+
+버튼 하나로:
+  - 판매중인 상품 전체(또는 선택 상품)의 재고를 0 으로
+  - 재고를 지정한 수량만큼 일괄 증가
+  - 예약 작업: 정해 둔 시각에 자동으로 실행 (전시 켜고 재고 0 / 재고 0 / 재고 증가)
+
+사용법:
+  1) config.json 에 client_id / client_secret 이 들어있어야 합니다.
+  2) run.bat 을 더블클릭하거나  python app.py  로 실행합니다.
+"""
+
+import os
+import json
+import queue
+import threading
+import time
+import webbrowser
+
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+from naver_api import NaverCommerceClient, NaverCommerceError
+from pubip import get_public_ip
+
+NAVER_APICENTER_URL = "https://apicenter.commerce.naver.com/ko/basic/main"
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+
+
+def load_config():
+    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+class StockManagerApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("스마트스토어 재고 관리")
+        self.root.geometry("820x800")
+        self.root.minsize(720, 720)
+
+        self.config = load_config()
+        self.client = NaverCommerceClient(
+            client_id=self.config["client_id"],
+            client_secret=self.config["client_secret"],
+            api_base=self.config.get("api_base", "https://api.commerce.naver.com/external"),
+            request_delay_sec=self.config.get("request_delay_sec", 0.2),
+            max_retries=self.config.get("max_retries", 4),
+        )
+
+        # 백그라운드 스레드 -> UI 로 메시지를 전달하는 큐
+        self.ui_queue = queue.Queue()
+        self.busy = False
+        self.products = []  # 현재 목록: dict 리스트
+        self.checked_products = set()
+        self.schedule_running = False
+        self._schedule_snapshot = None
+
+        self._build_ui()
+        self.root.after(100, self._drain_queue)
+        # 예약 작업: 저장된 예약을 표시하고 몇 초마다 실행할 시각인지 확인
+        self._refresh_schedule_view(force=True)
+        self.root.after(1500, self._schedule_tick)
+        # 시작하자마자 현재 공인 IP 조회
+        self.on_refresh_ip()
+
+    # ------------------------------------------------------------------ #
+    # UI 구성
+    # ------------------------------------------------------------------ #
+    def _build_ui(self):
+        pad = {"padx": 8, "pady": 6}
+
+        # 최상단: 네이버에 등록할 공인 IP (복사용)
+        ipf = ttk.LabelFrame(
+            self.root,
+            text="네이버에 등록할 공인 IP  —  이 IP를 네이버 API센터 [API 호출 IP]에 등록/교체하세요",
+        )
+        ipf.pack(fill="x", padx=8, pady=(8, 0))
+
+        self.ip_var = tk.StringVar(value="확인 중...")
+        self.ip_entry = ttk.Entry(
+            ipf, textvariable=self.ip_var, width=20, justify="center", state="readonly",
+            font=("Consolas", 13),
+        )
+        self.ip_entry.pack(side="left", padx=(8, 6), pady=8)
+        ttk.Button(ipf, text="IP 복사", command=self.on_copy_ip).pack(side="left", padx=3)
+        ttk.Button(ipf, text="네이버 API센터 열기", command=self.on_open_naver).pack(side="left", padx=3)
+        ttk.Button(ipf, text="다시 확인", command=self.on_refresh_ip).pack(side="left", padx=3)
+
+        # 상단: 동작 버튼
+        top = ttk.Frame(self.root)
+        top.pack(fill="x", **pad)
+
+        self.btn_load = ttk.Button(top, text="① 판매중/품절 상품 불러오기", command=self.on_load)
+        self.btn_load.pack(side="left")
+
+        ttk.Label(top, text="증가 수량:").pack(side="left", padx=(16, 4))
+        self.amount_var = tk.IntVar(value=int(self.config.get("increase_amount", 5)))
+        self.amount_spin = ttk.Spinbox(top, from_=1, to=9999, width=6, textvariable=self.amount_var)
+        self.amount_spin.pack(side="left")
+
+        self.btn_increase = ttk.Button(
+            top, text="② 재고 일괄 증가", command=self.on_increase, state="disabled"
+        )
+        self.btn_increase.pack(side="left", padx=(8, 0))
+
+        self.btn_zero = ttk.Button(
+            top, text="② 재고 전부 0으로 (주문중단)", command=self.on_zero, state="disabled"
+        )
+        self.btn_zero.pack(side="left", padx=(8, 0))
+
+        # 안내 문구
+        hint = ttk.Label(
+            self.root,
+            text="체크된 상품만 재고 변경 대상입니다. 일부만 제외하려면 상품별 체크를 해제하세요.",
+            foreground="#555",
+        )
+        hint.pack(fill="x", padx=8)
+
+        # 중앙: 상품 목록 (Treeview)
+        mid = ttk.Frame(self.root)
+        mid.pack(fill="both", expand=True, **pad)
+
+        select_bar = ttk.Frame(mid)
+        select_bar.pack(fill="x", pady=(0, 4))
+        self.select_all_var = tk.BooleanVar(value=True)
+        self.select_all_check = ttk.Checkbutton(
+            select_bar,
+            text="전체선택",
+            variable=self.select_all_var,
+            command=self.on_toggle_all,
+        )
+        self.select_all_check.pack(side="left")
+
+        columns = ("checked", "no", "name", "status", "stock")
+        self.tree = ttk.Treeview(mid, columns=columns, show="headings", selectmode="extended")
+        self.tree.heading("checked", text="선택")
+        self.tree.heading("no", text="채널상품번호")
+        self.tree.heading("name", text="상품명")
+        self.tree.heading("status", text="상태")
+        self.tree.heading("stock", text="현재 재고")
+        self.tree.column("checked", width=54, anchor="center", stretch=False)
+        self.tree.column("no", width=130, anchor="center")
+        self.tree.column("name", width=340, anchor="w")
+        self.tree.column("status", width=80, anchor="center")
+        self.tree.column("stock", width=90, anchor="center")
+        self.tree.bind("<Button-1>", self.on_tree_click)
+        self.tree.bind("<space>", self.on_tree_space)
+
+        vsb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="right", fill="y")
+
+        # 예약 작업
+        sched = ttk.LabelFrame(
+            self.root,
+            text="예약 작업  —  이 프로그램이 켜져 있는 동안, 정해 둔 시각에 자동으로 실행합니다",
+        )
+        sched.pack(fill="x", padx=8, pady=(0, 2))
+
+        sbar = ttk.Frame(sched)
+        sbar.pack(fill="x", padx=6, pady=(6, 4))
+        now = scheduler.now_kst()
+        ttk.Label(sbar, text="날짜").pack(side="left")
+        self.sched_date_var = tk.StringVar(value=now.strftime("%Y-%m-%d"))
+        ttk.Entry(sbar, textvariable=self.sched_date_var, width=11, justify="center").pack(side="left", padx=(4, 10))
+        ttk.Label(sbar, text="시각").pack(side="left")
+        self.sched_time_var = tk.StringVar(value="21:59")
+        ttk.Entry(sbar, textvariable=self.sched_time_var, width=6, justify="center").pack(side="left", padx=(4, 10))
+        self.sched_action_labels = {
+            "전시 켜고 재고 0 (보이지만 구매 불가)": "open_zero",
+            "재고 0으로": "zero",
+            "재고 증가 (위의 증가 수량만큼)": "increase",
+        }
+        self.sched_action_var = tk.StringVar(value=next(iter(self.sched_action_labels)))
+        ttk.Combobox(
+            sbar, textvariable=self.sched_action_var, values=list(self.sched_action_labels),
+            state="readonly", width=30,
+        ).pack(side="left")
+        self.btn_sched_add = ttk.Button(sbar, text="체크한 상품으로 예약", command=self.on_schedule_add)
+        self.btn_sched_add.pack(side="left", padx=(8, 0))
+        self.btn_sched_cancel = ttk.Button(sbar, text="선택한 예약 취소", command=self.on_schedule_cancel)
+        self.btn_sched_cancel.pack(side="left", padx=(6, 0))
+
+        sbody = ttk.Frame(sched)
+        sbody.pack(fill="x", padx=6, pady=(0, 6))
+        scolumns = ("time", "action", "count", "status")
+        self.sched_tree = ttk.Treeview(sbody, columns=scolumns, show="headings", height=3, selectmode="browse")
+        self.sched_tree.heading("time", text="예약 시각")
+        self.sched_tree.heading("action", text="작업")
+        self.sched_tree.heading("count", text="대상")
+        self.sched_tree.heading("status", text="상태")
+        self.sched_tree.column("time", width=140, anchor="center", stretch=False)
+        self.sched_tree.column("action", width=300, anchor="w")
+        self.sched_tree.column("count", width=260, anchor="w")
+        self.sched_tree.column("status", width=80, anchor="center", stretch=False)
+        svsb = ttk.Scrollbar(sbody, orient="vertical", command=self.sched_tree.yview)
+        self.sched_tree.configure(yscrollcommand=svsb.set)
+        self.sched_tree.pack(side="left", fill="x", expand=True)
+        svsb.pack(side="right", fill="y")
+
+        # 하단: 진행률 + 상태 + 로그
+        bottom = ttk.Frame(self.root)
+        bottom.pack(fill="x", **pad)
+
+        self.progress = ttk.Progressbar(bottom, mode="determinate")
+        self.progress.pack(fill="x")
+
+        self.status_var = tk.StringVar(value="준비됨")
+        ttk.Label(bottom, textvariable=self.status_var).pack(anchor="w", pady=(4, 0))
+
+        log_frame = ttk.LabelFrame(self.root, text="처리 로그")
+        log_frame.pack(fill="both", expand=False, padx=8, pady=(0, 8))
+        self.log_text = tk.Text(log_frame, height=8, wrap="word", state="disabled")
+        log_vsb = ttk.Scrollbar(log_frame, orient="vertical", command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=log_vsb.set)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        log_vsb.pack(side="right", fill="y")
+
+    # ------------------------------------------------------------------ #
+    # 스레드 -> UI 메시지 처리
+    # ------------------------------------------------------------------ #
+    def _post(self, kind, **data):
+        self.ui_queue.put((kind, data))
+
+    def _drain_queue(self):
+        try:
+            while True:
+                kind, data = self.ui_queue.get_nowait()
+                self._handle_message(kind, data)
+        except queue.Empty:
+            pass
+        self.root.after(100, self._drain_queue)
+
+    def _handle_message(self, kind, data):
+        if kind == "log":
+            self._append_log(data["text"])
+        elif kind == "status":
+            self.status_var.set(data["text"])
+        elif kind == "progress":
+            self.progress["maximum"] = data.get("maximum", 100)
+            self.progress["value"] = data.get("value", 0)
+        elif kind == "ip":
+            self.ip_var.set(data["ip"])
+        elif kind == "products":
+            self._fill_products(data["items"])
+        elif kind == "done":
+            self._set_busy(False)
+            if data.get("summary"):
+                messagebox.showinfo("완료", data["summary"])
+        elif kind == "schedule_done":
+            # 예약 실행은 사람이 없을 때 돌기 때문에 확인 창을 띄우지 않는다
+            self.schedule_running = False
+            self._set_busy(False)
+            self.status_var.set(data.get("text", "예약 실행을 마쳤습니다."))
+            self._refresh_schedule_view(force=True)
+            # 위 상품 목록에 보이는 재고·상태도 예약 결과에 맞춘다
+            for no, stock in data.get("stocks", []):
+                self._update_tree_stock(no, stock)
+                for p in self.products:
+                    if str(p["channelProductNo"]) == str(no):
+                        p["stockQuantity"] = stock
+                        p["statusType"] = "OUTOFSTOCK" if stock == 0 else "SALE"
+                iid = str(no)
+                if self.tree.exists(iid):
+                    vals = list(self.tree.item(iid, "values"))
+                    vals[3] = self._status_label("OUTOFSTOCK" if stock == 0 else "SALE")
+                    self.tree.item(iid, values=vals)
+        elif kind == "error":
+            self._set_busy(False)
+            messagebox.showerror("오류", data["text"])
+
+    def _append_log(self, text):
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", text + "\n")
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+    # ------------------------------------------------------------------ #
+    # 선택된 대상 계산
+    # ------------------------------------------------------------------ #
+
+    # ------------------------------------------------------------------ #
+    # 버튼 핸들러
+    # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------ #
+    # 공인 IP (네이버 등록용)
+    # ------------------------------------------------------------------ #
+
+    # ------------------------------------------------------------------ #
+    # 예약 작업
+    # ------------------------------------------------------------------ #
+
+
+def main():
+    root = tk.Tk()
+    # 한글 폰트가 기본으로 안 잡히는 환경 대비
+    try:
+        default_font = ("맑은 고딕", 10)
+        root.option_add("*Font", default_font)
+    except tk.TclError:
+        pass
+    StockManagerApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

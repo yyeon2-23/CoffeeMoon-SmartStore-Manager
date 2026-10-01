@@ -1,0 +1,8 @@
+{
+  "client_id": "커피문_애플리케이션_ID",
+  "client_secret": "커피문_시크릿_키",
+  "api_base": "https://api.commerce.naver.com/external",
+  "increase_amount": 5,
+  "request_delay_sec": 1.0,
+  "max_retries": 4
+}
