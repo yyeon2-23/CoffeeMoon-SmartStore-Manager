@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+*.db*
+.env
+config/openAPI.txt
+data/
+browser-profile/
+.validation/
+
