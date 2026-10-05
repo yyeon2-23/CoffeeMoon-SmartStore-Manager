@@ -291,6 +291,25 @@ class StockManagerApp:
     # ------------------------------------------------------------------ #
     # 공인 IP (네이버 등록용)
     # ------------------------------------------------------------------ #
+    def on_refresh_ip(self):
+        self.ip_var.set("확인 중...")
+        threading.Thread(target=self._ip_worker, daemon=True).start()
+
+    def _ip_worker(self):
+        ip = get_public_ip()
+        self._post("ip", ip=ip if ip else "확인 실패")
+
+    def on_copy_ip(self):
+        ip = self.ip_var.get().strip()
+        if ip and ip not in ("확인 중...", "확인 실패"):
+            self.root.clipboard_clear()
+            self.root.clipboard_append(ip)
+            self.status_var.set(f"IP 복사됨: {ip}  (네이버 API센터에 붙여넣기)")
+        else:
+            self.status_var.set("복사할 IP가 없습니다. '다시 확인'을 눌러주세요.")
+
+    def on_open_naver(self):
+        webbrowser.open(NAVER_APICENTER_URL)
 
     # ------------------------------------------------------------------ #
     # 예약 작업
