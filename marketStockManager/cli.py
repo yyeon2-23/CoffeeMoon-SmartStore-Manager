@@ -50,6 +50,14 @@ def build_client(cfg):
     )
 
 
+def status_label(status_type):
+    labels = {
+        "SALE": "판매중",
+        "OUTOFSTOCK": "품절",
+    }
+    return labels.get(status_type, status_type or "")
+
+
 def cmd_myip(args, cfg):
     """현재 인터넷 요청이 나가는 공인 IP를 확인한다 (네이버에 등록할 IP)."""
     print("현재 공인 IP를 확인합니다...")
@@ -61,6 +69,35 @@ def cmd_myip(args, cfg):
     print("\n이 IP를 네이버 커머스 API 센터 [내 스토어 애플리케이션] -> [API 호출 IP] 에 등록하세요.")
     print("https://apicenter.commerce.naver.com/ko/basic/main")
     return 0
+
+
+def cmd_list(args, cfg):
+    client = build_client(cfg)
+    print("인증 중...")
+    client.test_connection()
+    print("판매중/품절 상품 조회 중...")
+    items = client.list_selling_products()
+    print(f"\n판매중/품절 상품 {len(items)}개\n")
+    print(f"{'채널상품번호':>14}  {'상태':>6}  {'재고':>6}  상품명")
+    print("-" * 82)
+    for it in items:
+        name = it["name"]
+        if len(name) > 40:
+            name = name[:39] + "…"
+        print(
+            f"{it['channelProductNo']:>14}  "
+            f"{status_label(it.get('statusType')):>6}  "
+            f"{it['stockQuantity']:>6}  {name}"
+        )
+    return 0
+
+
+def _select_targets(client, only):
+    items = client.list_selling_products()
+    if only:
+        wanted = {s.strip() for s in only.split(",") if s.strip()}
+        items = [it for it in items if str(it["channelProductNo"]) in wanted]
+    return items
 
 
 if __name__ == "__main__":

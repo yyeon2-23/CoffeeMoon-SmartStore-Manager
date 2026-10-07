@@ -106,6 +106,76 @@ class NaverCommerceClient:
     # ------------------------------------------------------------------ #
     # 상품 조회
     # ------------------------------------------------------------------ #
+    def list_selling_products(self, page_size=100, progress_cb=None, status_types=None):
+        """
+        판매중(SALE) 및 품절(OUTOFSTOCK) 상태의 채널상품 목록을 전체 페이지에 걸쳐 조회한다.
+
+        반환: [
+            {
+                "channelProductNo": int,
+                "name": str,
+                "statusType": str,
+                "stockQuantity": int,
+            }, ...
+        ]
+        """
+        url = f"{self.api_base}/v1/products/search"
+        results = []
+        page = 1
+        statuses = tuple(status_types or self.ACTIVE_PRODUCT_STATUS_TYPES)
+        status_set = set(statuses)
+
+        while True:
+            payload = {
+                "productStatusTypes": list(statuses),
+                "page": page,
+                "size": page_size,
+            }
+            resp = self._request_with_retry(
+                "POST", url, headers=self._auth_headers(), data=json.dumps(payload)
+            )
+            if resp.status_code != 200:
+                raise NaverCommerceError(
+                    f"상품 목록 조회 실패 (HTTP {resp.status_code}): {resp.text}"
+                )
+
+            body = resp.json()
+            contents = body.get("contents", []) or []
+
+            for item in contents:
+                for ch in item.get("channelProducts", []) or []:
+                    if ch.get("statusType") not in status_set:
+                        continue
+                    results.append({
+                        "channelProductNo": ch.get("channelProductNo"),
+                        "name": ch.get("name", ""),
+                        "statusType": ch.get("statusType"),
+                        "stockQuantity": ch.get("stockQuantity", 0),
+                    })
+
+            total_pages = body.get("totalPages")
+            if progress_cb:
+                progress_cb(page, total_pages, len(results))
+
+            if not contents:
+                break
+            if total_pages is not None and page >= total_pages:
+                break
+            page += 1
+            if self.request_delay_sec:
+                time.sleep(self.request_delay_sec)
+
+        return results
+
+    def get_channel_product(self, channel_product_no):
+        """채널상품 상세(수정에 필요한 전체 payload) 조회."""
+        url = f"{self.api_base}/v2/products/channel-products/{channel_product_no}"
+        resp = self._request_with_retry("GET", url, headers=self._auth_headers())
+        if resp.status_code != 200:
+            raise NaverCommerceError(
+                f"상품({channel_product_no}) 조회 실패 (HTTP {resp.status_code}): {resp.text}"
+            )
+        return resp.json()
 
     # ------------------------------------------------------------------ #
     # 재고 변경 로직

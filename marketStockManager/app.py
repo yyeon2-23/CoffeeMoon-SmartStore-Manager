@@ -281,9 +281,99 @@ class StockManagerApp:
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
 
+    def _fill_products(self, items):
+        self.products = items
+        self.checked_products = {str(it["channelProductNo"]) for it in items}
+        self.tree.delete(*self.tree.get_children())
+        for it in items:
+            iid = str(it["channelProductNo"])
+            self.tree.insert(
+                "", "end", iid=iid,
+                values=(
+                    self._checked_text(),
+                    it["channelProductNo"],
+                    it["name"],
+                    self._status_label(it.get("statusType")),
+                    it["stockQuantity"],
+                ),
+            )
+        self._sync_select_all_var()
+        self.status_var.set(f"판매중/품절 상품 {len(items)}개 불러옴")
+
+    @staticmethod
+    def _status_label(status_type):
+        labels = {
+            "SALE": "판매중",
+            "OUTOFSTOCK": "품절",
+        }
+        return labels.get(status_type, status_type or "")
+
     # ------------------------------------------------------------------ #
     # 선택된 대상 계산
     # ------------------------------------------------------------------ #
+    def _targets(self):
+        """체크된 상품만 변경 대상으로 삼는다."""
+        return [p for p in self.products if str(p["channelProductNo"]) in self.checked_products]
+
+    @staticmethod
+    def _checked_text():
+        return "☑"
+
+    @staticmethod
+    def _unchecked_text():
+        return "☐"
+
+    def _set_row_checked(self, iid, checked):
+        if checked:
+            self.checked_products.add(iid)
+            mark = self._checked_text()
+        else:
+            self.checked_products.discard(iid)
+            mark = self._unchecked_text()
+
+        if self.tree.exists(iid):
+            vals = list(self.tree.item(iid, "values"))
+            vals[0] = mark
+            self.tree.item(iid, values=vals)
+
+    def _sync_select_all_var(self):
+        self.select_all_var.set(
+            bool(self.products) and len(self.checked_products) == len(self.products)
+        )
+
+    def on_toggle_all(self):
+        checked = self.select_all_var.get()
+        for iid in self.tree.get_children():
+            self._set_row_checked(iid, checked)
+        self._refresh_action_buttons()
+
+    def on_tree_click(self, event):
+        if self.busy:
+            return
+        region = self.tree.identify_region(event.x, event.y)
+        column = self.tree.identify_column(event.x)
+        if region != "cell" or column != "#1":
+            return
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        self._set_row_checked(iid, iid not in self.checked_products)
+        self._sync_select_all_var()
+        self._refresh_action_buttons()
+        return "break"
+
+    def on_tree_space(self, event):
+        if self.busy:
+            return "break"
+        selected = self.tree.selection()
+        if not selected:
+            return "break"
+        should_check = any(iid not in self.checked_products for iid in selected)
+        for iid in selected:
+            self._set_row_checked(iid, should_check)
+        self._sync_select_all_var()
+        self._refresh_action_buttons()
+        return "break"
 
     # ------------------------------------------------------------------ #
     # 버튼 핸들러
@@ -310,6 +400,34 @@ class StockManagerApp:
 
     def on_open_naver(self):
         webbrowser.open(NAVER_APICENTER_URL)
+
+    def on_load(self):
+        if self.busy:
+            return
+        self._set_busy(True)
+        self.status_var.set("판매중/품절 상품을 불러오는 중...")
+        threading.Thread(target=self._load_worker, daemon=True).start()
+
+    def _load_worker(self):
+        try:
+            self._post("log", text="인증 토큰 발급 중...")
+            self.client.test_connection()
+            self._post("log", text="인증 성공. 판매중/품절 상품 조회 중...")
+
+            def progress_cb(page, total_pages, count):
+                tp = total_pages if total_pages else "?"
+                self._post("status", text=f"조회 중... {page}/{tp} 페이지 (누적 {count}개)")
+
+            items = self.client.list_selling_products(progress_cb=progress_cb)
+            self._post("products", items=items)
+            self._post("log", text=f"판매중/품절 상품 {len(items)}개 조회 완료.")
+            self._post("done", summary=None)
+        except NaverCommerceError as e:
+            self._post("log", text=f"[실패] {e}")
+            self._post("error", text=str(e))
+        except Exception as e:  # 예상치 못한 오류
+            self._post("log", text=f"[예외] {e}")
+            self._post("error", text=f"예상치 못한 오류: {e}")
 
     # ------------------------------------------------------------------ #
     # 예약 작업
