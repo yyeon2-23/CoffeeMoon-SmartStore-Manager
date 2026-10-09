@@ -177,9 +177,93 @@ class NaverCommerceClient:
             )
         return resp.json()
 
+    def update_channel_product(self, channel_product_no, payload):
+        """채널상품 수정 (전체 payload 를 통째로 PUT)."""
+        url = f"{self.api_base}/v2/products/channel-products/{channel_product_no}"
+        resp = self._request_with_retry(
+            "PUT", url, headers=self._auth_headers(), data=json.dumps(payload)
+        )
+        if resp.status_code not in (200, 204):
+            raise NaverCommerceError(
+                f"상품({channel_product_no}) 수정 실패 (HTTP {resp.status_code}): {resp.text}"
+            )
+        return True
+
     # ------------------------------------------------------------------ #
     # 재고 변경 로직
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _apply_stock_change(origin_product, mode, amount):
+        """
+        origin_product 딕셔너리의 재고 값을 mode 에 따라 변경한다 (in-place).
+
+        mode == "zero"     : 재고를 0 으로
+        mode == "increase" : 재고를 amount 만큼 증가
+
+        옵션(조합형) 상품이면 각 옵션 조합의 재고에 동일하게 적용하고,
+        상품 전체 재고는 옵션 재고의 합으로 다시 계산한다.
+
+        반환: (이전_총재고, 이후_총재고)
+        """
+        detail = origin_product.get("detailAttribute") or {}
+        option_info = detail.get("optionInfo") or {}
+        combinations = option_info.get("optionCombinations")
+
+        def new_value(current):
+            current = current or 0
+            if mode == "zero":
+                return 0
+            # increase: 음수 방지
+            return max(0, current + amount)
+
+        if combinations:
+            before = 0
+            after = 0
+            for comb in combinations:
+                cur = comb.get("stockQuantity", 0) or 0
+                nv = new_value(cur)
+                before += cur
+                after += nv
+                comb["stockQuantity"] = nv
+            # 조합형 옵션 상품의 전체 재고는 옵션 재고 합으로 결정된다
+            origin_product["stockQuantity"] = after
+            return before, after
+        else:
+            before = origin_product.get("stockQuantity", 0) or 0
+            after = new_value(before)
+            origin_product["stockQuantity"] = after
+            return before, after
+
+    def change_stock(self, channel_product_no, mode, amount=0):
+        """
+        단일 상품의 재고를 변경한다.
+        내부적으로 [상세 조회 -> 재고 수정 -> PUT] 순서로 진행.
+
+        반환: {"before": int, "after": int, "name": str, "has_option": bool}
+        """
+        product = self.get_channel_product(channel_product_no)
+
+        origin = product.get("originProduct")
+        if origin is None:
+            raise NaverCommerceError(
+                f"상품({channel_product_no}) 응답에 originProduct 가 없습니다."
+            )
+
+        detail = origin.get("detailAttribute") or {}
+        option_info = detail.get("optionInfo") or {}
+        has_option = bool(option_info.get("optionCombinations"))
+
+        before, after = self._apply_stock_change(origin, mode, amount)
+        self._prepare_origin_status_for_stock_update(origin)
+
+        self.update_channel_product(channel_product_no, product)
+
+        return {
+            "before": before,
+            "after": after,
+            "name": origin.get("name", ""),
+            "has_option": has_option,
+        }
 
     # ------------------------------------------------------------------ #
     # 전시 켜기 + 재고 0 (예약 작업용)
