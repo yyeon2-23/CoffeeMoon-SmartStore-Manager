@@ -234,6 +234,16 @@ class NaverCommerceClient:
             origin_product["stockQuantity"] = after
             return before, after
 
+    @staticmethod
+    def _prepare_origin_status_for_stock_update(origin_product):
+        """
+        품절(OUTOFSTOCK)은 조회 응답에는 내려오지만 상품 수정 요청의
+        originProduct.statusType enum 으로는 거절된다. 재고 0이면 네이버가
+        품절로 처리하므로 수정 요청에는 SALE 로 정규화한다.
+        """
+        if origin_product.get("statusType") == "OUTOFSTOCK":
+            origin_product["statusType"] = "SALE"
+
     def change_stock(self, channel_product_no, mode, amount=0):
         """
         단일 상품의 재고를 변경한다.
@@ -268,3 +278,10 @@ class NaverCommerceClient:
     # ------------------------------------------------------------------ #
     # 전시 켜기 + 재고 0 (예약 작업용)
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _total_stock(origin_product):
+        detail = origin_product.get("detailAttribute") or {}
+        combinations = (detail.get("optionInfo") or {}).get("optionCombinations")
+        if combinations:
+            return sum((c.get("stockQuantity", 0) or 0) for c in combinations)
+        return origin_product.get("stockQuantity", 0) or 0
