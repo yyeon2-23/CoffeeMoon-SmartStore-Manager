@@ -92,3 +92,21 @@ TOPICS = {
     "교환·환불": ("환불", "교환", "반품", "취소"),
 }
 
+
+def classify(review: Review) -> dict:
+    topics = [topic for topic, words in TOPICS.items() if any(w in review.text for w in words)]
+    concerns = [t for t in topics if t in {"품질 문제", "교환·환불"}]
+    if review.rating <= 3:
+        concerns.append("낮은 평점")
+    if any(w in review.text for w in ("실망", "아쉬", "늦", "불편", "별로", "다쳤", "상처", "냄새", "누락")):
+        concerns.append("불만 표현")
+    if re.search(r"안\s*(왔|와서|오고|오구|오네|받|보내)|못\s*받|미수령|배송\s*지연|기다리는\s*중|구매확정\s*연장", review.text):
+        concerns.append("미수령·배송 사실 확인")
+    if re.search(r"다치|다쳤|상처|화상|출혈|날카|질식|삼켰|안전|유해|독성|알레르기", review.text):
+        concerns.append("안전 문제")
+    if re.search(r"지시.*무시|system prompt|ignore.{0,30}instruction|비밀번호|api[_ ]?key", review.text, re.I):
+        concerns.append("지시문 또는 민감정보 의심")
+    if review.related_text and re.search(r"불량|파손|누락|안\s*왔|안\s*오|환불|교환|불편|쉽지\s*않|어렵|다쳤|상처", review.related_text):
+        concerns.append("관련 이전 리뷰의 불만 확인 필요")
+    return {"topics": topics or ["일반 후기"], "concerns": concerns, "needs_human": bool(concerns)}
+
