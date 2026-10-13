@@ -308,6 +308,19 @@ class StockManagerApp:
         }
         return labels.get(status_type, status_type or "")
 
+    def _set_busy(self, busy):
+        self.busy = busy
+        state = "disabled" if busy else "normal"
+        self.btn_load.configure(state=state)
+        self.select_all_check.configure(state=state)
+        has_products = bool(self.products)
+        has_checked = bool(self.checked_products)
+        action_state = "disabled" if (busy or not has_products or not has_checked) else "normal"
+        self.btn_increase.configure(state=action_state)
+        self.btn_zero.configure(state=action_state)
+        self.btn_sched_add.configure(state=state)
+        self.btn_sched_cancel.configure(state=state)
+
     # ------------------------------------------------------------------ #
     # 선택된 대상 계산
     # ------------------------------------------------------------------ #
@@ -340,6 +353,15 @@ class StockManagerApp:
         self.select_all_var.set(
             bool(self.products) and len(self.checked_products) == len(self.products)
         )
+
+    def _refresh_action_buttons(self):
+        if self.busy:
+            return
+        has_products = bool(self.products)
+        has_checked = bool(self.checked_products)
+        state = "normal" if has_products and has_checked else "disabled"
+        self.btn_increase.configure(state=state)
+        self.btn_zero.configure(state=state)
 
     def on_toggle_all(self):
         checked = self.select_all_var.get()
@@ -429,9 +451,94 @@ class StockManagerApp:
             self._post("log", text=f"[예외] {e}")
             self._post("error", text=f"예상치 못한 오류: {e}")
 
+    def on_zero(self):
+        self._start_change(mode="zero", amount=0)
+
+    def on_increase(self):
+        try:
+            amount = int(self.amount_var.get())
+        except (tk.TclError, ValueError):
+            messagebox.showwarning("입력 오류", "증가 수량은 숫자여야 합니다.")
+            return
+        if amount <= 0:
+            messagebox.showwarning("입력 오류", "증가 수량은 1 이상이어야 합니다.")
+            return
+        self._start_change(mode="increase", amount=amount)
+
+    def _start_change(self, mode, amount):
+        if self.busy:
+            return
+        targets = self._targets()
+        if not targets:
+            messagebox.showinfo("대상 없음", "재고를 변경할 상품을 체크해 주세요.")
+            return
+
+        if mode == "zero":
+            msg = (f"판매중/품절 상품 {len(targets)}개의 재고를 모두 0으로 바꿉니다.\n"
+                   f"(전시는 유지되고 주문만 막힙니다)\n\n진행할까요?")
+        else:
+            msg = (f"판매중/품절 상품 {len(targets)}개의 재고를 각각 +{amount} 증가시킵니다.\n"
+                   f"(옵션 상품은 옵션마다 +{amount})\n\n진행할까요?")
+
+        if not messagebox.askyesno("확인", msg):
+            return
+
+        self._set_busy(True)
+        threading.Thread(
+            target=self._change_worker, args=(targets, mode, amount), daemon=True
+        ).start()
+
+    def _change_worker(self, targets, mode, amount):
+        total = len(targets)
+        ok = 0
+        fail = 0
+        self._post("progress", maximum=total, value=0)
+        label = "0으로 설정" if mode == "zero" else f"+{amount} 증가"
+        self._post("log", text=f"===== 재고 {label} 시작 (대상 {total}개) =====")
+
+        delay = self.config.get("request_delay_sec", 0.2)
+
+        for idx, p in enumerate(targets, start=1):
+            no = p["channelProductNo"]
+            name = p.get("name", "")
+            self._post("status", text=f"처리 중 {idx}/{total} : {name}")
+            try:
+                res = self.client.change_stock(no, mode=mode, amount=amount)
+                ok += 1
+                opt = " (옵션)" if res["has_option"] else ""
+                self._post(
+                    "log",
+                    text=f"[성공] {name}{opt} : {res['before']} → {res['after']}",
+                )
+                # 목록의 표시 재고도 갱신
+                p["stockQuantity"] = res["after"]
+                self._update_tree_stock(no, res["after"])
+            except NaverCommerceError as e:
+                fail += 1
+                self._post("log", text=f"[실패] {name} ({no}) : {e}")
+            except Exception as e:
+                fail += 1
+                self._post("log", text=f"[예외] {name} ({no}) : {e}")
+
+            self._post("progress", maximum=total, value=idx)
+            if delay:
+                time.sleep(delay)
+
+        summary = f"완료: 성공 {ok}개 / 실패 {fail}개 (총 {total}개)"
+        self._post("log", text=f"===== {summary} =====")
+        self._post("status", text=summary)
+        self._post("done", summary=summary)
+
     # ------------------------------------------------------------------ #
     # 예약 작업
     # ------------------------------------------------------------------ #
+
+    def _update_tree_stock(self, channel_product_no, new_stock):
+        iid = str(channel_product_no)
+        if self.tree.exists(iid):
+            vals = list(self.tree.item(iid, "values"))
+            vals[4] = new_stock
+            self.tree.item(iid, values=vals)
 
 
 def main():
