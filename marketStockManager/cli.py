@@ -100,5 +100,133 @@ def _select_targets(client, only):
     return items
 
 
+def _confirm(prompt):
+    try:
+        ans = input(f"{prompt} [y/N]: ").strip().lower()
+    except EOFError:
+        return False
+    return ans in ("y", "yes")
+
+
+def _run_change(client, cfg, items, mode, amount):
+    total = len(items)
+    label = "0으로 설정" if mode == "zero" else f"+{amount} 증가"
+    print(f"\n===== 재고 {label} 시작 (대상 {total}개) =====")
+    delay = cfg.get("request_delay_sec", 0.2)
+    ok = fail = 0
+    for idx, p in enumerate(items, start=1):
+        no = p["channelProductNo"]
+        name = p.get("name", "")
+        try:
+            res = client.change_stock(no, mode=mode, amount=amount)
+            ok += 1
+            opt = " (옵션)" if res["has_option"] else ""
+            print(f"[{idx}/{total}] 성공 {name}{opt} : {res['before']} → {res['after']}")
+        except NaverCommerceError as e:
+            fail += 1
+            print(f"[{idx}/{total}] 실패 {name} ({no}) : {e}")
+        except Exception as e:
+            fail += 1
+            print(f"[{idx}/{total}] 예외 {name} ({no}) : {e}")
+        if delay:
+            time.sleep(delay)
+    print(f"\n===== 완료: 성공 {ok}개 / 실패 {fail}개 (총 {total}개) =====")
+    return 0 if fail == 0 else 2
+
+
+def cmd_zero(args, cfg):
+    client = build_client(cfg)
+    print("인증 중...")
+    client.test_connection()
+    items = _select_targets(client, args.only)
+    if not items:
+        print("대상 상품이 없습니다.")
+        return 1
+    if not args.yes and not _confirm(
+        f"판매중/품절 상품 {len(items)}개의 재고를 모두 0으로 바꿉니다. 진행할까요?"
+    ):
+        print("취소했습니다.")
+        return 1
+    return _run_change(client, cfg, items, mode="zero", amount=0)
+
+
+def cmd_increase(args, cfg):
+    if args.amount <= 0:
+        print("증가 수량(--amount)은 1 이상이어야 합니다.")
+        return 1
+    client = build_client(cfg)
+    print("인증 중...")
+    client.test_connection()
+    items = _select_targets(client, args.only)
+    if not items:
+        print("대상 상품이 없습니다.")
+        return 1
+    if not args.yes and not _confirm(
+        f"판매중/품절 상품 {len(items)}개의 재고를 각각 +{args.amount} 증가시킵니다. 진행할까요?"
+    ):
+        print("취소했습니다.")
+        return 1
+    return _run_change(client, cfg, items, mode="increase", amount=args.amount)
+
+
+def build_parser(cfg):
+    p = argparse.ArgumentParser(description="스마트스토어 재고 관리 (CLI)")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("myip", help="현재 공인 IP 확인 (네이버에 등록할 IP)")
+    sub.add_parser("list", help="판매중 상품 목록 출력")
+
+    default_amount = int(cfg.get("increase_amount", 5))
+
+    pz = sub.add_parser("zero", help="판매중 재고를 0으로")
+    pz.add_argument("--only", help="특정 채널상품번호만 (쉼표로 구분)")
+    pz.add_argument("--yes", action="store_true", help="확인 없이 실행")
+
+    pi = sub.add_parser("increase", help="판매중 재고를 일괄 증가")
+    pi.add_argument("--amount", type=int, default=default_amount, help=f"증가 수량 (기본 {default_amount})")
+    pi.add_argument("--only", help="특정 채널상품번호만 (쉼표로 구분)")
+    pi.add_argument("--yes", action="store_true", help="확인 없이 실행")
+
+    po = sub.add_parser("open-zero", help="전시를 켜고 재고를 0으로 (보이지만 구매 불가)")
+    po.add_argument("--only", help="대상 채널상품번호 (쉼표로 구분, 필수)")
+    po.add_argument("--yes", action="store_true", help="확인 없이 실행")
+
+    ps = sub.add_parser("schedule", help="예약 작업 (추가/목록/취소/실행)")
+    ssub = ps.add_subparsers(dest="schedule_command", required=True)
+    ssub.add_parser("list", help="예약 목록")
+    pa = ssub.add_parser("add", help="예약 추가")
+    pa.add_argument("--at", required=True, help='실행 시각 (한국 시간, 예: "2026-11-23 21:59")')
+    pa.add_argument("--action", required=True, choices=sorted(scheduler.ACTIONS),
+                    help="open_zero=전시 켜고 재고 0, zero=재고 0, increase=재고 증가")
+    pa.add_argument("--only", help="대상 채널상품번호 (쉼표로 구분, 필수)")
+    pa.add_argument("--amount", type=int, default=default_amount, help="increase 일 때 증가 수량")
+    pc = ssub.add_parser("cancel", help="대기 중인 예약 취소")
+    pc.add_argument("job_id", help="예약 ID (schedule list 에 표시)")
+    pr = ssub.add_parser("run-due", help="실행할 시각이 된 예약을 지금 실행")
+    pr.add_argument("--wait", type=int, default=0, help="이 시간(초) 안에 시각이 되는 예약이 있으면 기다렸다 실행")
+
+    return p
+
+
+def main():
+    cfg = load_config()
+    parser = build_parser(cfg)
+    args = parser.parse_args()
+
+    handlers = {
+        "myip": cmd_myip,
+        "list": cmd_list,
+        "zero": cmd_zero,
+        "increase": cmd_increase,
+        "open-zero": cmd_open_zero,
+        "schedule": cmd_schedule,
+    }
+    try:
+        return handlers[args.command](args, cfg)
+    except NaverCommerceError as e:
+        print(f"\n[API 오류] {e}")
+        return 1
+
+
 if __name__ == "__main__":
     sys.exit(main())

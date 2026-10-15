@@ -98,6 +98,23 @@ class NaverCommerceClient:
             "Content-Type": "application/json",
         }
 
+    def _request_with_retry(self, method, url, **kwargs):
+        for attempt in range(self.max_retries + 1):
+            resp = self.session.request(method, url, timeout=30, **kwargs)
+            if resp.status_code != 429 or attempt >= self.max_retries:
+                return resp
+
+            retry_after = resp.headers.get("Retry-After")
+            try:
+                delay = float(retry_after) if retry_after else None
+            except (TypeError, ValueError):
+                delay = None
+            if delay is None:
+                delay = max(1.0, self.request_delay_sec) * (2 ** attempt)
+            time.sleep(delay)
+
+        return resp
+
     def test_connection(self):
         """인증이 정상 동작하는지 확인 (토큰 발급 시도)."""
         self._issue_token()
