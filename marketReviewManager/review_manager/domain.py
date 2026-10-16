@@ -41,6 +41,26 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", str(text)).strip()
 
 
+def safe_image_url(url: str) -> bool:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and not parts.username and not parts.password and (
+        host == "pstatic.net" or host.endswith(".pstatic.net") or host.endswith(".naver.net")
+    )
+
+
+def unique_images(urls: list[str]) -> list[str]:
+    """Collapse observed Naver thumbnail variants, without inventing an original URL."""
+    result = {}
+    for url in urls:
+        parts = urlsplit(url)
+        key = (parts.scheme, parts.netloc, parts.path,
+               tuple((k, v) for k, v in parse_qsl(parts.query) if k != "type")) if safe_image_url(url) else url
+        if key not in result or ("type=" in urlsplit(result[key]).query and "type=" not in parts.query):
+            result[key] = url
+    return list(result.values())
+
+
 @dataclass
 class Review:
     id: str
