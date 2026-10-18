@@ -158,3 +158,57 @@ class SmartStoreAdapter(BrowserAdapter):
         rows = []
         self.collect(rows.extend, Event(), True)
         return rows
+
+    def open_by_id(self, review_id):
+        self.guard()
+        self.close_detail()
+        if not str(review_id).isdigit():
+            raise ValueError("네이버 리뷰번호 형식이 올바르지 않습니다.")
+        kind = self.page.locator('input[ng-model="vm.searchFormData.viewData.searchKeywordType"]')
+        if kind.input_value() != "IDS":
+            group = kind.locator("..")
+            group.locator('.selectize-input').click()
+            group.locator('.option[data-value="IDS"]').click()
+            if kind.input_value() != "IDS":
+                raise ValueError("리뷰글번호 검색을 설정하지 못했습니다.")
+        self.page.get_by_role("textbox", name="검색어 입력", exact=True).fill(str(review_id))
+        self.page.get_by_role("button", name="검색", exact=True).press("Enter")
+        link = self.page.locator(f'[col-id="reviewContent"] a[ng-click="vm.func.openReviewDetailModal({review_id}, true)"]')
+        link.wait_for(state="visible")
+        if link.count() != 1:
+            raise ValueError("검색한 리뷰번호를 하나로 특정할 수 없습니다.")
+        link.press("Enter")
+        return self.wait_detail(review_id=str(review_id))
+
+    def read_one(self, review_id):
+        self.set_period(month_start(), now_kst())
+        return self.to_review(self.open_by_id(review_id))
+
+    def publish_one(self, expected, reply):
+        current = self.open_by_id(expected.id)
+        observed = self.to_review(current)
+        if observed.fingerprint() != expected.fingerprint() or not observed.eligible():
+            raise ValueError("등록 직전 원문 또는 미답변 상태가 변경되었습니다.")
+        if not current["can_create"] or current["can_modify"] or current["reply"].strip():
+            raise ValueError("새 답글 등록 상태가 아닙니다. 기존 답글은 덮어쓰지 않습니다.")
+        dialog = self.page.locator(DETAIL)
+        editor = dialog.locator("textarea")
+        editor.fill(reply)
+        before = dialog.evaluate(DETAIL_JS)
+        if before['id'] != expected.id or before['text'] != expected.text or editor.input_value() != reply or before['can_modify']:
+            raise ValueError("등록 직전 대상 또는 입력 내용이 변경되었습니다.")
+        dialog.get_by_role("button", name="답글 등록", exact=True).press("Enter")
+        # A submission is never retried. Any unrecognized confirmation or timeout
+        # propagates to the service's durable 'uncertain' state.
+        self.page.get_by_text("답글이 등록되었습니다.", exact=True).wait_for(state="visible")
+        self.page.get_by_role("button", name="확인", exact=True).click()
+        dialog.get_by_role("button", name="답글 수정", exact=True).wait_for(state="visible")
+        if normalize(editor.input_value()) != normalize(reply):
+            raise ValueError("등록 후 답글 내용이 다릅니다.")
+        self.close_detail()
+        self.page.reload(wait_until="domcontentloaded")
+        verified = self.to_review(self.open_by_id(expected.id))
+        if normalize(verified.reply) != normalize(reply):
+            raise ValueError("새로고침 후 등록된 답글을 확인하지 못했습니다.")
+        self.close_detail()
+        return verified
