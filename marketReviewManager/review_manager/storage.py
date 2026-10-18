@@ -98,6 +98,27 @@ class Database:
         with self.connect() as conn:
             return {r["review_id"]: {**json.loads(r["payload"]), "status": r["status"], "fingerprint": r["fingerprint"], "version": r["updated_at"]} for r in conn.execute("SELECT * FROM drafts")}
 
+    def claim(self, review: Review, *, expected_version=None, approved_reply=None) -> dict:
+        """One explicit approval claims exactly the displayed draft version and text."""
+        if not expected_version or not isinstance(approved_reply, str) or not 1 <= len(approved_reply.strip()) <= 600:
+            raise ValueError("화면에서 답글을 확인하고 승인해서 올리기를 눌러주세요.")
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM drafts WHERE review_id=?", (review.id,)).fetchone()
+            current = conn.execute("SELECT fingerprint FROM reviews WHERE id=?", (review.id,)).fetchone()
+            if (not row or row["status"] not in {"ready", "review"} or row["fingerprint"] != review.fingerprint()
+                    or row["updated_at"] != expected_version or not current or current[0] != review.fingerprint() or review.reply):
+                raise ValueError("등록 가능한 최신 초안이 아닙니다.")
+            timestamp = now_kst().isoformat()
+            plan = json.loads(row["payload"])
+            plan.update(reply=approved_reply.strip(), reviewed_by_user=True, approved_at=timestamp)
+            conn.execute("INSERT INTO draft_history(review_id,payload,created_at) VALUES (?,?,?)", (review.id, row["payload"], row["updated_at"]))
+            conn.execute("UPDATE drafts SET status='publishing', payload=?, updated_at=? WHERE review_id=?",
+                         (json.dumps(plan, ensure_ascii=False), timestamp, review.id))
+            conn.execute("INSERT INTO events(review_id,action,detail,created_at) VALUES (?,?,?,?)",
+                         (review.id, "approved", "화면의 초안 버전과 승인한 답글을 확인함", timestamp))
+            return plan
+
     def status(self, review_id: str, status: str, detail: str = ""):
         with self.connect() as conn:
             conn.execute("UPDATE drafts SET status=?, updated_at=? WHERE review_id=?", (status, now_kst().isoformat(), review_id))
