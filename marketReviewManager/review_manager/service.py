@@ -13,6 +13,20 @@ class ReviewService:
         self.db, self.log = db, log
         self.cancel = Event()
 
+    def sync(self, browser, now=None):
+        end = now or now_kst()
+        if not any(r.reply and r.reply_source == 'human' for r in self.db.reviews()):
+            self.log('기존 판매자 말투를 자동으로 가져오고 있습니다.')
+            browser.set_period(end - timedelta(days=365), end)
+            result = browser.collect(self.db.save_reviews, self.cancel, True)
+            if not result.get('complete_query') or self.cancel.is_set():
+                return result
+        browser.set_period(month_start(end), end)
+        result = browser.collect(self.db.save_reviews, self.cancel, True)
+        if result.get('complete_query'):
+            self.db.meta('last_sync', now_kst().isoformat())
+        return result
+
     def generate_one(self, generator, review_id, *, previous_reply=None, expected_version=None, now=None):
         if self.cancel.is_set():
             return {'cancelled': True}
