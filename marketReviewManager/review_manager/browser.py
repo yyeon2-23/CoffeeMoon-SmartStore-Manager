@@ -67,6 +67,38 @@ class BrowserAdapter:
         self.mapping_file = folder / "browser_mapping.json"
         self.mapping = json.loads(self.mapping_file.read_text("utf-8")) if self.mapping_file.exists() else {}
 
+    def open(self):
+        from playwright.sync_api import Error, sync_playwright
+        if self.page and not self.page.is_closed():
+            return
+        self.close()
+        self.profile_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.pw = sync_playwright().start()
+            self.context = self.pw.chromium.launch_persistent_context(
+                user_data_dir=str(self.profile_dir), channel="chrome", headless=False,
+                locale="ko-KR", timezone_id="Asia/Seoul",
+            )
+            self.browser = self.context.browser
+            self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
+        except Error:
+            self.close()
+            raise ValueError("전용 Chrome을 열지 못했습니다. 다른 리뷰 스튜디오의 전용 Chrome이 열려 있다면 닫고 다시 연결하세요. Chrome 설치 상태도 확인하세요.") from None
+        self.page.set_default_timeout(15000)
+        start, end = month_start(), now_kst()
+        self.page.goto(f"https://sell.smartstore.naver.com/#/review/search?fromDate={start:%Y.%m.%d}&toDate={end:%Y.%m.%d}")
+        self.log("로그인 상태를 보관하는 전용 Chrome을 열었습니다. 저장된 로그인이 유효하면 그대로 사용합니다. 처음이거나 로그인이 만료된 경우에만 Chrome에서 로그인하세요.")
+
+    def close(self):
+        context, pw = self.context, self.pw
+        self.pw = self.browser = self.context = self.page = None
+        try:
+            if context:
+                context.close()
+        finally:
+            if pw:
+                pw.stop()
+
     def guard(self, require_mapping=True):
         if not self.page or self.page.is_closed():
             self.open()
