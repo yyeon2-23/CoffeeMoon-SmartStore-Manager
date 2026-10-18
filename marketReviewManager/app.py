@@ -59,6 +59,18 @@ class App(tk.Tk):
         self.status.set('승인한 답글 한 건을 등록합니다. 네이버의 최신 원문과 미답변 상태를 다시 확인합니다.')
         self.update_actions()
 
+    def regenerate(self):
+        if str(self.regen_button.cget('state')) == 'disabled':
+            return
+        self.pending_regen = (self.selected_id, self.display_version, self.reply_value())
+        self.status.set('기존 사진·리뷰·지금 답글을 함께 검토해 더 나은 답글을 준비합니다.')
+        self.update_actions()
+
+    def show_previous(self, event=None):
+        text = self.drafts.get(self.selected_id, {}).get('previous_reply')
+        if text:
+            self.show_text('이전 답글', text)
+
 
 if __name__ == '__main__':
     App().mainloop()
