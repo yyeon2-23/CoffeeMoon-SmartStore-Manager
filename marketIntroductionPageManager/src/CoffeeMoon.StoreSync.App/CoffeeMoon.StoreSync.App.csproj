@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <!-- Windows Forms is used only for the notification-area icon and balloon notifications. -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>CoffeeMoon.StoreSync.App</RootNamespace>
+    <AssemblyName>CoffeeMoon.StoreSync</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <SatelliteResourceLanguages>en;ko</SatelliteResourceLanguages>
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <!-- Trimming is disabled: WPF and reflection-based JSON handling are not trim safe. -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishSingleFile>false</PublishSingleFile>
+    <DebugType>embedded</DebugType>
+    <!--
+      WFO0003: this is a WPF application; per-monitor DPI awareness belongs in the manifest and the
+               Windows Forms high-DPI API does not apply.
+      CA1001:  App owns a Mutex but is an Application, whose lifetime ends at OnExit where the
+               handle is released and disposed explicitly.
+      CA1305:  user-facing strings are formatted for the operator's Korean locale on purpose.
+    -->
+    <NoWarn>$(NoWarn);WFO0003;CA1001;CA1305</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Embedded so a portable copy of the folder cannot lose the tray icon. -->
+    <Resource Include="Assets\app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      UseWindowsForms adds System.Windows.Forms as an implicit using, which makes the type name
+      Application ambiguous against System.Windows.Application in every WPF file. Windows Forms is
+      only needed for the notification-area icon, so it is referenced through an explicit alias.
+    -->
+    <Using Remove="System.Windows.Forms" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CoffeeMoon.StoreSync.Core\CoffeeMoon.StoreSync.Core.csproj" />
+    <ProjectReference Include="..\CoffeeMoon.StoreSync.Infrastructure\CoffeeMoon.StoreSync.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="Serilog" />
+    <PackageReference Include="Serilog.Extensions.Logging" />
+    <PackageReference Include="Serilog.Sinks.File" />
+  </ItemGroup>
+
+</Project>

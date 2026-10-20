@@ -1,0 +1,65 @@
+# Build output
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+artifacts/
+publish/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Visual Studio / Rider / VS Code
+.vs/
+.idea/
+*.DotSettings.user
+.vscode/*
+!.vscode/extensions.json
+
+# Test and coverage output
+TestResults/
+coverage/
+*.coverage
+*.trx
+*.received.*
+
+# NuGet
+*.nupkg
+*.snupkg
+packages/
+!packages/build/
+.nuget/
+
+# Installer output
+installer/Output/
+installer/output/
+
+# Secrets and local configuration - never commit these
+*.secret
+*.secrets
+secrets.json
+appsettings.Development.json
+appsettings.Local.json
+*.pfx
+*.p12
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+local.settings.json
+
+# Application runtime data (should only ever exist under %LOCALAPPDATA%)
+*.db
+*.db-shm
+*.db-wal
+logs/
+backups/
+
+# OS noise
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk

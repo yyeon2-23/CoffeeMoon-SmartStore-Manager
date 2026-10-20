@@ -1,0 +1,34 @@
+<Project>
+
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!--
+      CA1031: catching broad exception types is intentional at the pipeline and UI boundaries, where
+              an unhandled failure would terminate a background service or the whole application.
+      CA1848: LoggerMessage source generators are not worth the indirection for an application that
+              logs a handful of messages per minute.
+      CA2007: this is an application, not a library; there is no synchronization context to avoid.
+      CA1303: user-facing strings are Korean literals by design, not resource lookups.
+      CA1873: every flagged logging argument is a string property read, an int length or a small
+              record's ToString. None performs real work, so guarding each call would add noise
+              without saving anything measurable.
+    -->
+    <NoWarn>$(NoWarn);CA1031;CA1848;CA2007;CA1303;CA1873</NoWarn>
+    <Version>0.1.0</Version>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <Company>Coffee Moon</Company>
+    <Product>CoffeeMoon Store Sync</Product>
+    <Authors>Coffee Moon</Authors>
+    <Copyright>Copyright (c) Coffee Moon</Copyright>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+</Project>

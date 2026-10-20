@@ -1,0 +1,26 @@
+* text=auto eol=lf
+
+*.cs text eol=lf diff=csharp
+*.csproj text eol=lf
+*.sln text eol=crlf
+*.props text eol=lf
+*.targets text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.xaml text eol=lf
+*.editorconfig text eol=lf
+
+# Inno Setup compiler expects CRLF
+*.iss text eol=crlf
+
+# PowerShell is safest with CRLF on Windows
+*.ps1 text eol=crlf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.zip binary
+*.exe binary
+*.dll binary
