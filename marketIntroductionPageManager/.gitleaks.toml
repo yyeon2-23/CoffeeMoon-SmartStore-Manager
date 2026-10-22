@@ -1,0 +1,49 @@
+# gitleaks configuration for CoffeeMoon Store Sync.
+#
+# The default rule set is extended with the two credential shapes this project handles, so a
+# Notion token or a Naver client secret can never be committed even if it does not look like a
+# generic API key.
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "notion-integration-token"
+description = "Notion internal integration token"
+regex = '''\b(?:ntn|secret)_[A-Za-z0-9]{40,}'''
+tags = ["notion", "token"]
+
+[[rules]]
+id = "naver-commerce-client-secret"
+description = "Naver Commerce client secret (bcrypt salt form)"
+regex = '''\$2[abxy]?\$\d{2}\$[A-Za-z0-9./]{20,}'''
+tags = ["naver", "secret"]
+
+[allowlist]
+description = "Test fixtures and documentation placeholders that contain no real credential"
+
+paths = [
+  '''(^|/)\.gitleaks\.toml$''',
+  '''(^|/)docs/.*\.md$''',
+  '''(^|/)README(_KO)?\.md$''',
+  '''(^|/)SECURITY\.md$''',
+]
+
+# Values used only by the test suite and by documentation examples. Each is syntactically valid but
+# belongs to no account: the bcrypt salts below are literal placeholder alphabets, and the Notion
+# tokens are the strings the redaction tests assert are removed.
+regexes = [
+  '''\$2a\$04\$abcdefghijklmnopqrstuv''',
+  '''\$2a\$06\$If6bvum7DFjUnE9p2uDeDu''',
+  '''\$2b\$10\$abcdefghijklmnopqrstuvw''',
+  # An intentionally invalid work factor, asserted to be rejected by the format check.
+  '''\$2a\$99\$abcdefghijklmnopqrstuv''',
+  # Base64 of "$2a$04$abcdefghijklmn", used to assert that redaction removes a signature value.
+  '''JDJhJDA0JGFiY2RlZmdoaWprbG1u''',
+  '''ntn_testtokenvalue0*''',
+  '''ntn_exampletokenvalue0*''',
+  '''ntn_verysecrettokenvalue0*''',
+  '''ntn_abcdefghijklmnopqrstuvwxyz012345''',
+  '''ntn_supersecretvalue0*''',
+  '''ntn_abc0*''',
+]
