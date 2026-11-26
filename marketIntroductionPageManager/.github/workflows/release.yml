@@ -1,0 +1,157 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (without the leading v)"
+        required: true
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+
+jobs:
+  release:
+    name: Build installer and publish release
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $version = $env:GITHUB_REF -replace '^refs/tags/v', ''
+          } else {
+            $version = '${{ github.event.inputs.version }}'
+          }
+          if (-not $version) { throw "Could not determine the version to build." }
+          Write-Host "Building version $version"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Restore
+        run: dotnet restore CoffeeMoon.StoreSync.sln
+
+      - name: Build
+        run: dotnet build CoffeeMoon.StoreSync.sln -c Release --no-restore
+
+      - name: Test
+        # A tag never produces artifacts unless the suite is green.
+        run: dotnet test CoffeeMoon.StoreSync.sln -c Release --no-build
+
+      - name: Publish self-contained win-x64
+        run: >
+          dotnet publish src/CoffeeMoon.StoreSync.App/CoffeeMoon.StoreSync.App.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:Version=${{ steps.version.outputs.version }}
+          -o artifacts/publish
+
+      - name: Create portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts/release | Out-Null
+          $zip = "artifacts/release/CoffeeMoonStoreSync-${{ steps.version.outputs.version }}-win-x64-portable.zip"
+          Compress-Archive -Path artifacts/publish/* -DestinationPath $zip -CompressionLevel Optimal
+          Write-Host "Created $zip"
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          # Locate ISCC.exe without assuming a major version: the runner image may ship Inno Setup 6
+          # or 7, and Chocolatey installs whatever is current.
+          function Find-Iscc {
+            $onPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($onPath) { return $onPath.Source }
+
+            $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }
+            foreach ($root in $roots) {
+              $found = Get-ChildItem -Path $root -Filter ISCC.exe -Recurse -Depth 2 -ErrorAction SilentlyContinue |
+                       Sort-Object FullName -Descending |
+                       Select-Object -First 1
+              if ($found) { return $found.FullName }
+            }
+            return $null
+          }
+
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            Write-Host "Inno Setup not found; installing via Chocolatey."
+            choco install innosetup --no-progress -y
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) { throw "Could not locate ISCC.exe after attempting to install Inno Setup." }
+
+          Write-Host "Using $iscc"
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" `
+                  "/DSourceDir=..\artifacts\publish" `
+                  "installer\CoffeeMoon.StoreSync.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+
+          $installer = Get-ChildItem installer/Output/*.exe -ErrorAction SilentlyContinue
+          if (-not $installer) { throw "Inno Setup reported success but produced no installer." }
+          Copy-Item $installer.FullName artifacts/release/
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $checksumFile = "artifacts/release/SHA256SUMS.txt"
+          Get-ChildItem artifacts/release -Include *.exe,*.zip -File |
+            ForEach-Object {
+              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+              "$hash  $($_.Name)"
+            } | Set-Content -Path $checksumFile -Encoding ascii
+          Get-Content $checksumFile
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: v${{ steps.version.outputs.version }}
+          tag_name: v${{ steps.version.outputs.version }}
+          draft: false
+          prerelease: false
+          files: |
+            artifacts/release/*.exe
+            artifacts/release/*.zip
+            artifacts/release/SHA256SUMS.txt
+          body: |
+            ## 커피문 상세페이지 동기화 v${{ steps.version.outputs.version }}
+
+            Windows 11 x64 전용 알림 영역(트레이) 프로그램입니다.
+            Notion의 검수 완료된 원고를 네이버 스마트스토어 상세페이지에 안전하게 반영합니다.
+
+            ### 설치 파일
+            | 파일 | 설명 |
+            | --- | --- |
+            | `CoffeeMoonStoreSync-Setup-${{ steps.version.outputs.version }}.exe` | 설치 프로그램 (관리자 권한 불필요) |
+            | `CoffeeMoonStoreSync-${{ steps.version.outputs.version }}-win-x64-portable.zip` | 설치 없이 실행하는 압축본 |
+            | `SHA256SUMS.txt` | 파일 무결성 확인용 SHA-256 체크섬 |
+
+            ### 확인 방법
+            ```powershell
+            Get-FileHash .\CoffeeMoonStoreSync-Setup-${{ steps.version.outputs.version }}.exe -Algorithm SHA256
+            ```
+
+            ### 코드 서명 안내
+            이 설치 파일은 **코드 서명되어 있지 않습니다.** 인증서를 보유하고 있지 않기 때문입니다.
+            따라서 처음 실행할 때 Windows SmartScreen 경고가 표시됩니다.
+            `추가 정보` → `실행`을 눌러 진행하시고, 위 체크섬으로 파일이 변조되지 않았는지 먼저 확인해 주세요.
+
+            ### 처음 사용하시나요?
+            설치 후 첫 실행 시 5단계 설정 창이 열립니다.
+            `docs/SETUP_KO.md` 문서를 함께 참고해 주세요.
+            **시험 실행(Dry-run) 모드가 기본으로 켜져 있으므로, 실제 스토어는 변경되지 않습니다.**

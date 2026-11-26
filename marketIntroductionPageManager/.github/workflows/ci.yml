@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["v*"]
+  pull_request:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "true"
+
+jobs:
+  build:
+    name: Build and test (windows-latest)
+    # WPF and the Windows-only APIs this application uses (DPAPI, registry) require a Windows host.
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Restore
+        run: dotnet restore CoffeeMoon.StoreSync.sln
+
+      - name: Verify formatting
+        # Fails when any file deviates from .editorconfig, so style never becomes a review topic.
+        run: dotnet format CoffeeMoon.StoreSync.sln --verify-no-changes --no-restore
+
+      - name: Build
+        run: dotnet build CoffeeMoon.StoreSync.sln -c Release --no-restore
+
+      - name: Test
+        # Unit and integration tests both run here. The integration tests use an in-process HTTP
+        # stub, so no Notion or Naver credential is needed and no network call leaves the runner.
+        run: dotnet test CoffeeMoon.StoreSync.sln -c Release --no-build --verbosity normal
+
+      - name: Publish self-contained win-x64
+        run: >
+          dotnet publish src/CoffeeMoon.StoreSync.App/CoffeeMoon.StoreSync.App.csproj
+          -c Release -r win-x64 --self-contained true
+          -o artifacts/publish
+
+      - name: Verify the executable was produced
+        shell: pwsh
+        run: |
+          $exe = "artifacts/publish/CoffeeMoon.StoreSync.exe"
+          if (-not (Test-Path $exe)) { throw "Expected published executable at $exe" }
+          $size = (Get-Item $exe).Length
+          Write-Host "Published $exe ($size bytes)"
+
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: storesync-build
+          path: artifacts/publish
+          retention-days: 7
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # gitleaks needs the full history to scan past commits, not just the tip.
+          fetch-depth: 0
+
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: detect --redact --verbose --no-banner --config .gitleaks.toml
