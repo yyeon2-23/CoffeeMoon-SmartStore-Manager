@@ -1,0 +1,38 @@
+coffeemoon 프로그램 이관 안내 (2026-11-28)
+
+원래 위치: C:\Users\Owner\OneDrive - Sejong University\바탕 화면\coffeemoon
+새 위치:   C:\Users\Owner\SynologyDrive\junsuk\buiz\coffeemoon
+
+[옮긴 프로그램]
+marketStockManager              스마트스토어 재고 관리 (run.bat)
+marketReviewManager             리뷰 관리 (run.bat)
+marketIntroductionPageManager   상세페이지 동기화 (C# 소스, artifacts\publish 실행 파일 포함)
+
+[doingobject 에서 가져온 새 기능 - marketStockManager]
+doingobject(buiz\doingobject) 에 11-23 에 추가된 기능을 그대로 넣었습니다.
+- 예약 작업: 정해 둔 시각(한국 시간)에 자동 실행. 창 가운데 '예약 작업' 칸에서 추가/취소.
+  작업 종류: 전시 켜고 재고 0 (보이지만 구매 불가) / 재고 0으로 / 재고 증가
+  · 프로그램이 켜져 있는 동안 5초마다 확인해 실행합니다.
+  · 예약 시각에서 60분 안에 켜면 바로 실행, 더 늦으면 '놓침'으로 표시하고 실행하지 않습니다.
+  · 상품마다 최대 3번 시도합니다. 예약은 이 폴더의 schedule.json 에 저장됩니다(처음 예약할 때 생김).
+- 전시 켜고 재고 0: 전시 ON 과 재고 0 을 한 번의 요청으로 바꿔 구매 가능한 순간이 생기지 않게 합니다.
+- CLI: python cli.py open-zero --only 번호,번호
+       python cli.py schedule add / list / cancel / run-due
+바뀐 파일: app.py, cli.py, naver_api.py, README.md (doingobject 새 버전과 내용이 같음)
+새 파일:   scheduler.py, test_scheduler.py
+doingobject 의 schedule.json(두잉오브젝트 상품 예약)은 가져오지 않았습니다.
+
+marketReviewManager, marketIntroductionPageManager 는 doingobject 쪽에 새로 바뀐 내용이 없어 그대로입니다.
+
+[확인한 것]
+- 위 6개 파일 말고는 원래 위치와 파일 목록·내용 해시가 모두 같습니다 (bin, obj 제외).
+- marketStockManager: test_scheduler 13개 전부 통과, 프로그램 창과 예약 작업 칸이 정상적으로 뜸,
+  cli.py 에 open-zero / schedule 명령 표시됨.
+
+[확인하지 못한 것]
+- 실제 네이버 API 호출. marketStockManager\config.json 의 client_id / client_secret 이
+  아직 '커피문_...' 자리표시 값이라 네이버에 연결할 수 없습니다. 실제 키를 넣은 뒤 사용하세요.
+
+[참고]
+- 원래 위치의 파일은 지우지 않고 그대로 두었습니다. 원래 위치에는 예약 작업 기능이 없습니다.
+- C# 프로젝트의 bin, obj 폴더(빌드하면 다시 생김)는 옮기지 않았습니다.
