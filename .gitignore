@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# marketStockManager runtime data
+marketStockManager/schedule.json
+
+# Local secrets
+.env
+.env.*
+!.env.example
