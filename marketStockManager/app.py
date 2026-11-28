@@ -24,6 +24,7 @@ from tkinter import ttk, messagebox
 
 from naver_api import NaverCommerceClient, NaverCommerceError
 from pubip import get_public_ip
+import scheduler
 
 NAVER_APICENTER_URL = "https://apicenter.commerce.naver.com/ko/basic/main"
 
@@ -532,6 +533,129 @@ class StockManagerApp:
     # ------------------------------------------------------------------ #
     # 예약 작업
     # ------------------------------------------------------------------ #
+    def _refresh_schedule_view(self, force=False):
+        jobs = scheduler.load_jobs()
+        snapshot = json.dumps(jobs, ensure_ascii=False, sort_keys=True)
+        if not force and snapshot == self._schedule_snapshot:
+            return
+        self._schedule_snapshot = snapshot
+        selected = self.sched_tree.selection()
+        self.sched_tree.delete(*self.sched_tree.get_children())
+        # 대기 중인 예약을 위로, 그다음은 최근 것부터
+        jobs = sorted(jobs, key=lambda j: j.get("run_at", ""), reverse=True)
+        jobs.sort(key=lambda j: j.get("status") not in ("pending", "running"))
+        for job in jobs:
+            names = [t.get("name") or str(t.get("no")) for t in job.get("targets", [])]
+            count = f"{len(names)}개"
+            if names:
+                count += " : " + ", ".join(names[:2]) + (" 외" if len(names) > 2 else "")
+            self.sched_tree.insert(
+                "", "end", iid=job["id"],
+                values=(
+                    scheduler.format_time(job["run_at"]),
+                    scheduler.action_label(job),
+                    count,
+                    scheduler.STATUS_LABELS.get(job.get("status"), job.get("status")),
+                ),
+            )
+        for iid in selected:
+            if self.sched_tree.exists(iid):
+                self.sched_tree.selection_set(iid)
+
+    def _schedule_tick(self):
+        """몇 초마다 예약 파일을 확인해, 실행할 시각이 된 예약이 있으면 실행한다."""
+        try:
+            self._refresh_schedule_view()
+            if not self.busy and not self.schedule_running and scheduler.has_due():
+                self.schedule_running = True
+                self._set_busy(True)
+                self.status_var.set("예약 작업 실행 중...")
+                threading.Thread(target=self._schedule_worker, daemon=True).start()
+        finally:
+            self.root.after(5000, self._schedule_tick)
+
+    def _schedule_worker(self):
+        stocks = []
+        try:
+            changed = scheduler.run_due(
+                self.client,
+                log=lambda text: self._post("log", text=text),
+                delay=self.config.get("request_delay_sec", 0.2),
+            )
+            parts = []
+            for job in changed:
+                stocks += [(r["no"], r["stock"]) for r in job.get("results", [])
+                           if r.get("ok") and r.get("stock") is not None]
+                label = scheduler.STATUS_LABELS.get(job.get("status"), job.get("status"))
+                parts.append(f"{scheduler.format_time(job['run_at'])} {scheduler.action_label(job)} → {label}")
+            text = "예약 실행: " + " / ".join(parts) if parts else "예약 실행을 마쳤습니다."
+        except Exception as e:
+            self._post("log", text=f"[예외] 예약 실행 중 오류: {e}")
+            text = f"예약 실행 중 오류: {e}"
+        self._post("schedule_done", text=text, stocks=stocks)
+
+    def on_schedule_add(self):
+        if self.busy:
+            return
+        targets = self._targets()
+        if not targets:
+            messagebox.showinfo(
+                "대상 없음",
+                "먼저 '① 판매중/품절 상품 불러오기'를 누르고, 예약할 상품만 체크해 주세요.",
+            )
+            return
+        try:
+            run_at = scheduler.parse_time(
+                f"{self.sched_date_var.get().strip()} {self.sched_time_var.get().strip()}"
+            )
+        except ValueError:
+            messagebox.showwarning("입력 오류", "날짜는 2026-11-23, 시각은 21:59 형식으로 적어 주세요.")
+            return
+        action = self.sched_action_labels[self.sched_action_var.get()]
+        amount = 0
+        if action == "increase":
+            try:
+                amount = int(self.amount_var.get())
+            except (tk.TclError, ValueError):
+                amount = 0
+            if amount <= 0:
+                messagebox.showwarning("입력 오류", "증가 수량은 1 이상이어야 합니다.")
+                return
+
+        names = [p.get("name", "") for p in targets]
+        preview = "\n".join(f"  · {n}" for n in names[:8])
+        if len(names) > 8:
+            preview += f"\n  · 외 {len(names) - 8}개"
+        label = self.sched_action_var.get() if action != "increase" else f"재고 +{amount} 증가"
+        late = "\n\n※ 이미 지난 시각입니다. 예약하면 곧바로 실행됩니다." if run_at <= scheduler.now_kst() else ""
+        msg = (f"{scheduler.format_time(run_at)} 에 아래 상품 {len(targets)}개를 예약합니다.\n"
+               f"작업: {label}\n\n{preview}{late}\n\n"
+               f"그 시각에 이 프로그램이 켜져 있어야 실행됩니다. 예약할까요?")
+        if not messagebox.askyesno("예약 확인", msg):
+            return
+        scheduler.add_job(
+            run_at, action,
+            [{"no": p["channelProductNo"], "name": p.get("name", "")} for p in targets],
+            amount=amount,
+        )
+        self._append_log(f"예약 추가: {scheduler.format_time(run_at)} {label} (대상 {len(targets)}개)")
+        self._refresh_schedule_view(force=True)
+
+    def on_schedule_cancel(self):
+        if self.busy:
+            return
+        selected = self.sched_tree.selection()
+        if not selected:
+            messagebox.showinfo("선택 없음", "취소할 예약을 목록에서 선택해 주세요.")
+            return
+        job_id = selected[0]
+        if not messagebox.askyesno("예약 취소", "선택한 예약을 취소할까요?"):
+            return
+        if scheduler.cancel_job(job_id):
+            self._append_log(f"예약 취소: {job_id}")
+        else:
+            messagebox.showinfo("취소할 수 없음", "대기 중인 예약만 취소할 수 있습니다.")
+        self._refresh_schedule_view(force=True)
 
     def _update_tree_stock(self, channel_product_no, new_stock):
         iid = str(channel_product_no)

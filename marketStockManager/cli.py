@@ -30,6 +30,7 @@ import argparse
 
 from naver_api import NaverCommerceClient, NaverCommerceError
 from pubip import get_public_ip
+import scheduler
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -167,6 +168,80 @@ def cmd_increase(args, cfg):
         print("취소했습니다.")
         return 1
     return _run_change(client, cfg, items, mode="increase", amount=args.amount)
+
+
+def _print_jobs(jobs):
+    if not jobs:
+        print("예약이 없습니다.")
+        return
+    for job in jobs:
+        status = scheduler.STATUS_LABELS.get(job.get("status"), job.get("status"))
+        print(f"[{job['id']}] {scheduler.format_time(job['run_at'])}  {scheduler.action_label(job)}  "
+              f"대상 {len(job.get('targets', []))}개  상태: {status}")
+        for target in job.get("targets", []):
+            print(f"      - {target['no']}  {target.get('name', '')}")
+        for result in job.get("results", []):
+            mark = "성공" if result.get("ok") else "실패"
+            print(f"      > {mark} {result.get('name') or result.get('no') or ''} : {result.get('message', '')}")
+
+
+def cmd_schedule(args, cfg):
+    sub = args.schedule_command
+    if sub == "list":
+        _print_jobs(scheduler.load_jobs())
+        return 0
+
+    if sub == "add":
+        if not args.only:
+            print("대상 상품을 --only 로 지정해 주세요. (예: --only 123,456)")
+            return 1
+        try:
+            run_at = scheduler.parse_time(args.at)
+        except ValueError as e:
+            print(e)
+            return 1
+        wanted = [s.strip() for s in args.only.split(",") if s.strip()]
+        client = build_client(cfg)
+        print("인증 중... 상품 이름을 확인합니다.")
+        targets = []
+        for no in wanted:
+            product = client.get_channel_product(no)
+            targets.append({"no": int(no), "name": (product.get("originProduct") or {}).get("name", "")})
+        try:
+            job = scheduler.add_job(run_at, args.action, targets, amount=args.amount)
+        except ValueError as e:
+            print(e)
+            return 1
+        print("예약을 추가했습니다.")
+        _print_jobs([job])
+        if run_at <= scheduler.now_kst():
+            print("※ 예약 시각이 이미 지났습니다. 다음 확인 때 바로 실행됩니다.")
+        return 0
+
+    if sub == "cancel":
+        if scheduler.cancel_job(args.job_id):
+            print(f"예약 {args.job_id} 을(를) 취소했습니다.")
+            return 0
+        print(f"대기 중인 예약 {args.job_id} 을(를) 찾지 못했습니다.")
+        return 1
+
+    if sub == "run-due":
+        deadline = time.time() + max(0, args.wait)
+        while not scheduler.has_due():
+            upcoming = scheduler.next_pending()
+            if upcoming is None:
+                print("실행할 예약이 없습니다.")
+                return 0
+            remaining = (scheduler.parse_time(upcoming["run_at"]) - scheduler.now_kst()).total_seconds()
+            if time.time() + remaining > deadline:
+                print(f"아직 시각이 되지 않았습니다. 다음 예약: {scheduler.format_time(upcoming['run_at'])} "
+                      f"({scheduler.action_label(upcoming)})")
+                return 0
+            time.sleep(min(max(remaining, 0.2), 5))
+        changed = scheduler.run_due(lambda: build_client(cfg), delay=cfg.get("request_delay_sec", 0.2))
+        return 0 if all(job.get("status") in ("done", "missed") for job in changed) else 2
+
+    return 1
 
 
 def build_parser(cfg):
