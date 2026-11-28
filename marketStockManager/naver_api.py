@@ -302,3 +302,86 @@ class NaverCommerceClient:
         if combinations:
             return sum((c.get("stockQuantity", 0) or 0) for c in combinations)
         return origin_product.get("stockQuantity", 0) or 0
+
+    @staticmethod
+    def _display_status(product):
+        return (product.get("smartstoreChannelProduct") or {}).get("channelProductDisplayStatusType")
+
+    def open_and_zero(self, channel_product_no):
+        """
+        전시를 켜고(ON) 재고를 0 으로 만든다.
+        -> 고객에게 상품은 보이지만 품절로 표시되어 구매할 수 없다.
+
+        전시 ON 과 재고 0 을 '한 번의 수정 요청'에 함께 담아, 구매 가능한 순간이
+        생기지 않게 한다. 한 번에 실패하면 [재고 0 먼저 -> 전시 ON] 두 단계로
+        다시 시도한다(이 순서라면 중간에 멈춰도 구매 가능한 상태가 되지 않는다).
+        마지막에 상품을 다시 조회해 실제로 반영됐는지 확인한다.
+
+        반환: {"name", "before_stock", "before_display", "display", "status", "stock", "steps"}
+        """
+        def prepared(product, zero, display_on):
+            origin = product.get("originProduct")
+            if origin is None:
+                raise NaverCommerceError(
+                    f"상품({channel_product_no}) 응답에 originProduct 가 없습니다."
+                )
+            if zero:
+                self._apply_stock_change(origin, "zero", 0)
+            # 판매중지(SUSPENSION)·품절(OUTOFSTOCK)은 수정 요청에 SALE 로 보낸다.
+            # 재고가 0 이면 네이버가 품절로 처리한다.
+            if origin.get("statusType") in ("OUTOFSTOCK", "SUSPENSION"):
+                origin["statusType"] = "SALE"
+            if display_on:
+                channel = product.get("smartstoreChannelProduct") or {}
+                channel["channelProductDisplayStatusType"] = "ON"
+                product["smartstoreChannelProduct"] = channel
+            return product
+
+        product = self.get_channel_product(channel_product_no)
+        origin = product.get("originProduct") or {}
+        name = origin.get("name", "")
+        before_stock = self._total_stock(origin)
+        before_display = self._display_status(product)
+
+        steps = 1
+        try:
+            self.update_channel_product(
+                channel_product_no, prepared(product, zero=True, display_on=True)
+            )
+        except NaverCommerceError as first_error:
+            steps = 2
+            try:
+                self.update_channel_product(
+                    channel_product_no,
+                    prepared(self.get_channel_product(channel_product_no), zero=True, display_on=False),
+                )
+                if self.request_delay_sec:
+                    time.sleep(self.request_delay_sec)
+                self.update_channel_product(
+                    channel_product_no,
+                    prepared(self.get_channel_product(channel_product_no), zero=True, display_on=True),
+                )
+            except NaverCommerceError as second_error:
+                raise NaverCommerceError(
+                    f"{second_error} (한 번에 처리했을 때의 오류: {first_error})"
+                )
+
+        if self.request_delay_sec:
+            time.sleep(self.request_delay_sec)
+        after = self.get_channel_product(channel_product_no)
+        after_origin = after.get("originProduct") or {}
+        display = self._display_status(after)
+        stock = self._total_stock(after_origin)
+        if display != "ON" or stock != 0:
+            raise NaverCommerceError(
+                f"상품({channel_product_no}) 반영 확인 실패: 전시={display}, 재고={stock}"
+            )
+        return {
+            "name": name,
+            "before_stock": before_stock,
+            "before_display": before_display,
+            "display": display,
+            "status": after_origin.get("statusType"),
+            "stock": stock,
+            "steps": steps,
+        }

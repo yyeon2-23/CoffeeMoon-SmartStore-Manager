@@ -170,6 +170,37 @@ def cmd_increase(args, cfg):
     return _run_change(client, cfg, items, mode="increase", amount=args.amount)
 
 
+def cmd_open_zero(args, cfg):
+    """전시를 켜고 재고를 0으로 (보이지만 구매 불가). --only 로 지정한 상품만 처리한다."""
+    if not args.only:
+        print("대상 상품을 --only 로 지정해 주세요. (예: --only 123,456)")
+        return 1
+    client = build_client(cfg)
+    print("인증 중...")
+    client.test_connection()
+    numbers = [s.strip() for s in args.only.split(",") if s.strip()]
+    if not args.yes and not _confirm(
+        f"상품 {len(numbers)}개의 전시를 켜고 재고를 0으로 바꿉니다. 진행할까요?"
+    ):
+        print("취소했습니다.")
+        return 1
+    delay = cfg.get("request_delay_sec", 0.2)
+    ok = fail = 0
+    for idx, no in enumerate(numbers, start=1):
+        try:
+            res = client.open_and_zero(no)
+            ok += 1
+            print(f"[{idx}/{len(numbers)}] 성공 {res['name']} : 전시 {res['before_display']} → {res['display']}, "
+                  f"재고 {res['before_stock']} → {res['stock']}, 상태 {status_label(res['status'])}")
+        except NaverCommerceError as e:
+            fail += 1
+            print(f"[{idx}/{len(numbers)}] 실패 ({no}) : {e}")
+        if delay:
+            time.sleep(delay)
+    print(f"\n===== 완료: 성공 {ok}개 / 실패 {fail}개 (총 {len(numbers)}개) =====")
+    return 0 if fail == 0 else 2
+
+
 def _print_jobs(jobs):
     if not jobs:
         print("예약이 없습니다.")
